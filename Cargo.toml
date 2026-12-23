@@ -1,0 +1,20 @@
+[package]
+name = "sarga"
+version = "0.1.0"
+edition = "2024"
+description = "SARGA. by CLA Tech — impresión de etiquetas adhesivas de productos, sin inventario ni ventas"
+authors = ["CLA Tech"]
+license = "MIT"
+readme = "README.md"
+rust-version = "1.87"
+publish = false
+
+[lib]
+name = "label_printer"
+path = "src/lib.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard", "links"] }
+fontdue = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

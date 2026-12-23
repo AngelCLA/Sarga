@@ -1,0 +1,7 @@
+/target
+/.atl/
+/odd/
+.DS_Store
+Thumbs.db
+*.swp
+*~

@@ -1,0 +1,67 @@
+name: Error / comportamiento inesperado
+description: Informa un fallo reproducible en SARGA.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportar. No publiques credenciales, rutas personales ni configuraciones con datos reales.
+        Para problemas de seguridad usa **SECURITY.md**, no un issue público.
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe el problema
+      description: Qué ocurrió y qué esperabas que ocurriera.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      placeholder: |
+        1. Abre SARGA...
+        2. Configura...
+        3. Pulsa...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión
+      description: Salida de `sarga --version` o commit utilizado.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Sistema operativo
+      options:
+        - Linux
+        - Windows 10/11
+        - macOS
+        - Otro
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Vía de impresión
+      options:
+        - No aplica (interfaz/importación)
+        - Driver del sistema
+        - TSPL2 directo
+        - Vista previa / CLI
+    validations:
+      required: true
+  - type: input
+    id: printer
+    attributes:
+      label: Impresora (marca/modelo y conexión)
+      placeholder: "Ej.: HOLYHAH 3B-365B USB, Zebra por TCP 9100"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Registros, capturas o archivos de ejemplo
+      description: Sanea cualquier dato personal antes de adjuntarlo.

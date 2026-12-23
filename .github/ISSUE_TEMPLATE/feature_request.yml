@@ -1,0 +1,36 @@
+name: Solicitud de funcionalidad
+description: Propón una mejora o nueva capacidad para SARGA.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué situación de mostrador o operación quieres resolver?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+      description: Cómo imaginas la solución, si tienes una idea concreta.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+  - type: textarea
+    id: scope
+    attributes:
+      label: Contexto adicional
+      description: Impresora, tamaño de etiqueta, sistema operativo o flujo de trabajo relacionado.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Comprobaciones
+      options:
+        - label: Entiendo que SARGA. está pensado para imprimir etiquetas adhesivas y no incluye inventario, ventas ni tickets.
+          required: true
