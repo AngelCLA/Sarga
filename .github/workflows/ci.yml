@@ -12,7 +12,7 @@ jobs:
     name: Formato y clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dependencias de eframe (X11/Wayland/GL)
         run: |
           sudo apt-get update
@@ -31,7 +31,7 @@ jobs:
     name: Pruebas (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dependencias de eframe (X11/Wayland/GL)
         run: |
           sudo apt-get update
@@ -47,7 +47,7 @@ jobs:
     name: Compilación (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets
