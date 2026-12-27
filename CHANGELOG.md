@@ -6,6 +6,19 @@ Todos los cambios relevantes de **SARGA.** se documentan en este archivo. El for
 
 ## [Sin publicar]
 
+### Cambiado
+
+- El alta manual de producto abre el formulario **Nuevo producto** en un modal centrado sobre el área de
+  trabajo: el editor ya no se desplaza y el campo de nombre recibe el foco al abrirse.
+- La barra lateral de productos ya no muestra el botón **Importar CSV / JSON**: la importación queda
+  únicamente en Configuración, para mantener limpia la vista inicial y evitar activarla por error.
+- El pie del catálogo muestra solo la cantidad de productos, sin sumar etiquetas.
+- Todos los avisos flotantes (toast de estado y cambios sin guardar) aparecen ahora en la esquina superior
+  derecha, a la altura de la barra superior, apilados; el de estado queda debajo si ambos están visibles.
+- El buscador del catálogo usa un icono **×** fijo de 32 px junto al campo, desactivado y atenuado hasta que
+  hay texto: escribir o borrar no cambia el ancho del campo ni del sidebar (la fila mide exactamente el ancho
+  disponible), incluso cuando el sidebar está angosto.
+
 ## [0.1.0] - 2026-12-22
 
 Primera versión pública de **SARGA.** by CLA Tech.

@@ -1049,7 +1049,6 @@ struct LabelApp {
     medium_preview_tab: bool,
     compact_tab: CompactTab,
     toast: Option<ToastState>,
-    header_bottom: f32,
     last_status_seq: u64,
     last_status_message: String,
     last_status_is_error: bool,
@@ -1574,7 +1573,6 @@ impl LabelApp {
             medium_preview_tab: false,
             compact_tab: CompactTab::Detail,
             toast: None,
-            header_bottom: 56.0,
             last_status_seq: 0,
             last_status_message: String::new(),
             last_status_is_error: false,
@@ -1622,7 +1620,7 @@ impl LabelApp {
         }
     }
 
-    fn render_toast(&mut self, ui: &mut egui::Ui, viewport_w: f32) {
+    fn render_toast(&mut self, ui: &mut egui::Ui, viewport_w: f32, below: Option<egui::Rect>) {
         #[cfg(test)]
         {
             self.last_toast_rect = None;
@@ -1670,9 +1668,15 @@ impl LabelApp {
         let text_max_w = (max_w - 84.0).max(80.0);
         let mut dismissed = false;
 
+        // En la esquina superior derecha, a la altura de la barra superior;
+        // se apila debajo del indicador de cambios sin guardar si está visible.
+        let mut top_offset: f32 = 10.0;
+        if let Some(rect) = below {
+            top_offset = top_offset.max(rect.bottom() + 8.0);
+        }
         let area_resp = egui::Area::new(ui.make_persistent_id("status_toast"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, top_offset))
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 let frame = egui::Frame::new()
@@ -2004,45 +2008,72 @@ impl LabelApp {
             .inner_margin(egui::Margin::symmetric(16, 10))
             .show(ui, |ui| {
                 let spacing = ui.spacing().item_spacing.x;
-                let clear_w = if self.state.search.is_empty() {
-                    0.0
-                } else {
-                    measure_button_width(ui, "Limpiar", false, 64.0) + spacing
-                };
-                if !self.state.search.is_empty() && ui.available_width() < clear_w + 100.0 {
+                // El icono de limpiar ocupa siempre un lugar exacto de 32 px:
+                // atenuado con el buscador vacío y activo al haber texto. La
+                // fila mide justo el ancho disponible para que el estado del
+                // texto no cambie el ancho del campo ni del sidebar.
+                let clear_w = 32.0;
+                let row_w = ui.available_width();
+                ui.horizontal(|ui| {
+                    ui.set_min_width(row_w);
+                    ui.set_max_width(row_w);
+                    let search_w = (row_w - clear_w - spacing).max(80.0);
                     input_field(
                         ui,
                         &mut self.state.search,
                         "Buscar producto o código...",
-                        f32::INFINITY,
+                        search_w,
                     );
-                    ui.add_space(6.0);
-                    if ui.add(secondary_button("Limpiar")).clicked() {
-                        self.state.search.clear();
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        let search_w = (ui.available_width() - clear_w).max(80.0);
-                        input_field(
-                            ui,
-                            &mut self.state.search,
-                            "Buscar producto o código...",
-                            search_w,
+                    let has_query = !self.state.search.is_empty();
+                    let (slot, _) =
+                        ui.allocate_exact_size(egui::vec2(clear_w, 32.0), egui::Sense::hover());
+                    let resp = ui.interact(
+                        slot,
+                        ui.make_persistent_id("search_clear_icon"),
+                        if has_query {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    let painter = ui.painter();
+                    if has_query {
+                        painter.rect_filled(
+                            slot,
+                            egui::CornerRadius::same(RADIUS_BUTTON),
+                            if resp.hovered() { SIDEBAR_BG } else { INPUT_BG },
                         );
-                        if !self.state.search.is_empty()
-                            && ui
-                                .add(secondary_button("Limpiar").min_size(egui::vec2(62.0, 32.0)))
-                                .clicked()
-                        {
+                        painter.rect_stroke(
+                            slot,
+                            egui::CornerRadius::same(RADIUS_BUTTON),
+                            egui::Stroke::new(1.0, INPUT_BORDER),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    painter.text(
+                        slot.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "×",
+                        egui::FontId::proportional(16.0),
+                        if has_query {
+                            TEXT_SECONDARY
+                        } else {
+                            INPUT_BORDER
+                        },
+                    );
+                    if has_query {
+                        let resp = resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Limpiar búsqueda");
+                        if resp.clicked() {
                             self.state.search.clear();
                         }
-                    });
-                }
+                    }
+                });
             });
         section_divider(ui);
 
         let indices = self.state.filtered_row_indices();
-        let total_copies: u32 = self.state.rows.iter().map(|row| row.copies).sum();
 
         // Pie fijo inferior
         egui::Panel::bottom("catalogo_footer")
@@ -2052,35 +2083,16 @@ impl LabelApp {
                     .inner_margin(egui::Margin::symmetric(16, 12)),
             )
             .show(ui, |ui| {
-                paint_top_border(ui);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} productos · {} etiquetas",
-                            self.state.rows.len(),
-                            total_copies
-                        ))
-                        .size(12.0)
-                        .color(TEXT_SUBTLE),
-                    );
-                    let w = ui.available_width();
-                    if ui
-                        .add(
-                            secondary_button("Importar CSV / JSON")
-                                .wrap()
-                                .min_size(egui::vec2(w, 34.0)),
-                        )
-                        .clicked()
-                    {
-                        self.state.view = AppView::Settings;
-                        self.state.advanced_open = true;
-                        self.state.confirm_print_all = false;
-                        if mode == LayoutMode::Compact {
-                            self.compact_tab = CompactTab::Settings;
-                        }
-                    }
-                });
+                let count = self.state.rows.len();
+                ui.label(
+                    egui::RichText::new(if count == 1 {
+                        "1 producto".to_string()
+                    } else {
+                        format!("{count} productos")
+                    })
+                    .size(12.0)
+                    .color(TEXT_SUBTLE),
+                );
             });
 
         // Lista desplazable de productos
@@ -2365,166 +2377,6 @@ impl LabelApp {
                             );
                         });
                         ui.add_space(12.0);
-                    }
-
-                    // Formulario de Nuevo producto
-                    if self.state.show_new_form {
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let close_w = measure_button_width(ui, "Cancelar", false, 78.0);
-                            responsive_row_or_stack(
-                                ui,
-                                140.0,
-                                close_w,
-                                egui::Align::Center,
-                                |ui| {
-                                    ui.label(
-                                        egui::RichText::new("Nuevo producto")
-                                            .font(egui::FontId::new(16.0, display_font_family()))
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                },
-                                |ui| {
-                                    if ui.add(secondary_button("Cancelar")).clicked() {
-                                        self.state.close_new_form();
-                                    }
-                                },
-                            );
-                            ui.add_space(10.0);
-                            section_divider(ui);
-                            ui.add_space(12.0);
-
-                            field_label(ui, "Nombre en la etiqueta");
-                            let name_resp = input_field(
-                                ui,
-                                &mut self.state.draft.name,
-                                "Ej: Café molido de altura 250g",
-                                f32::INFINITY,
-                            );
-                            if self.focus_new_name {
-                                name_resp.request_focus();
-                                self.focus_new_name = false;
-                            }
-                            ui.add_space(12.0);
-
-                            let mut generate_draft_code = false;
-                            let draft_barcode_kind = self.state.config.barcode;
-                            let draft_dup = self
-                                .state
-                                .duplicate_code_owner(&self.state.draft.code, None)
-                                .map(str::to_string);
-
-                            let render_draft_price = |ui: &mut egui::Ui, price: &mut String| {
-                                field_label(ui, "Precio");
-                                prefixed_input(ui, "$", price, "145.00", f32::INFINITY);
-                                if !price.trim().is_empty() && parse_price_cents(price).is_err() {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Escribe un precio válido, por ejemplo 145.00.",
-                                        )
-                                        .size(12.0)
-                                        .color(ERR_TEXT),
-                                    );
-                                }
-                            };
-
-                            let render_draft_code =
-                                |ui: &mut egui::Ui,
-                                 code: &mut String,
-                                 do_generate: &mut bool| {
-                                    field_label(ui, "Código de barras");
-                                    input_field(
-                                        ui,
-                                        code,
-                                        "Escanea o genera un código",
-                                        f32::INFINITY,
-                                    );
-                                    if code.trim().is_empty() {
-                                        ui.add_space(6.0);
-                                        if ui.add(secondary_button("Generar código")).clicked() {
-                                            *do_generate = true;
-                                        }
-                                    } else if draft_barcode_kind == BarcodeType::Ean13
-                                        && crate::barcode::encode_barcode(
-                                            code.trim(),
-                                            BarcodeType::Ean13,
-                                        )
-                                        .is_err()
-                                    {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Un código EAN-13 necesita 13 dígitos válidos.",
-                                            )
-                                            .size(12.0)
-                                            .color(ERR_TEXT),
-                                        );
-                                    } else if let Some(owner) = draft_dup.as_deref() {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Aviso: código ya asignado a «{owner}»."
-                                            ))
-                                            .size(12.0)
-                                            .color(WARN_TEXT),
-                                        );
-                                    }
-                                };
-
-                            if form_columns_for_width(ui.available_width(), 2) == 2 {
-                                ui.columns(2, |cols| {
-                                    render_draft_price(&mut cols[0], &mut self.state.draft.price);
-                                    render_draft_code(
-                                        &mut cols[1],
-                                        &mut self.state.draft.code,
-                                        &mut generate_draft_code,
-                                    );
-                                });
-                            } else {
-                                render_draft_price(ui, &mut self.state.draft.price);
-                                ui.add_space(12.0);
-                                render_draft_code(
-                                    ui,
-                                    &mut self.state.draft.code,
-                                    &mut generate_draft_code,
-                                );
-                            }
-
-                            if generate_draft_code {
-                                self.state.generate_draft_code();
-                            }
-
-                            ui.add_space(12.0);
-                            field_label(ui, "Cantidad de copias");
-                            let mut draft_copies = self.state.draft.copies;
-                            if copies_stepper_with_pills(ui, &mut draft_copies) {
-                                self.state.set_draft_copies(draft_copies);
-                            }
-
-                            ui.add_space(14.0);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add(
-                                        accent_tinted_button("Agregar producto")
-                                            .min_size(egui::vec2(148.0, 36.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.state.add_draft();
-                                }
-                                if ui
-                                    .add(
-                                        secondary_button("Cancelar")
-                                            .min_size(egui::vec2(90.0, 36.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.state.close_new_form();
-                                }
-                            });
-                        });
-                        ui.add_space(16.0);
                     }
 
                     // Editor del producto seleccionado (sin tarjeta externa)
@@ -2891,7 +2743,7 @@ impl LabelApp {
                         if do_generate_selected_code {
                             self.state.generate_selected_code();
                         }
-                    } else if !self.state.show_new_form {
+                    } else {
                         ui.add_space(32.0);
                         ui.vertical_centered(|ui| {
                             ui.add(
@@ -3916,24 +3768,177 @@ impl LabelApp {
     fn render_ui(&mut self, ui: &mut egui::Ui) {
         let viewport_w = ui.available_width();
         self.render_panels(ui);
-        self.render_unsaved_toast(ui);
-        self.render_toast(ui, viewport_w);
+        let unsaved_rect = self.render_unsaved_toast(ui);
+        self.render_toast(ui, viewport_w, unsaved_rect);
+        self.new_product_modal(ui.ctx());
+    }
+
+    /// Modal de alta manual: se superpone al área de trabajo sin desplazar el
+    /// editor y enfoca el campo de nombre al abrirse. No usa scroll: el
+    /// contenido se compacta para caber entero incluso en la ventana mínima.
+    fn new_product_modal(&mut self, ctx: &egui::Context) {
+        if !self.state.show_new_form {
+            return;
+        }
+        let viewport = ctx.content_rect();
+        let width = (viewport.width() - 48.0).clamp(280.0, 440.0);
+        let tight = viewport.height() < 600.0;
+        let frame = egui::Frame::new()
+            .fill(SURFACE_BG)
+            .stroke(egui::Stroke::new(1.0, BORDER))
+            .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
+            .inner_margin(egui::Margin::same(if tight { 14 } else { 20 }))
+            .shadow(egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(48),
+            });
+        let gap = if tight { 8.0 } else { 12.0 };
+        let modal = egui::Modal::new(egui::Id::unique("nuevo_producto_modal"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = if tight { 3.0 } else { 5.0 };
+                ui.label(
+                    egui::RichText::new("Nuevo producto")
+                        .font(egui::FontId::new(16.0, display_font_family()))
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(if tight { 6.0 } else { 10.0 });
+                section_divider(ui);
+                ui.add_space(gap);
+
+                field_label(ui, "Nombre en la etiqueta");
+                let name_resp = input_field(
+                    ui,
+                    &mut self.state.draft.name,
+                    "Ej: Café molido de altura 250g",
+                    f32::INFINITY,
+                );
+                if self.focus_new_name {
+                    name_resp.request_focus();
+                    self.focus_new_name = false;
+                }
+                ui.add_space(gap);
+
+                let mut generate_draft_code = false;
+                let draft_barcode_kind = self.state.config.barcode;
+                let draft_dup = self
+                    .state
+                    .duplicate_code_owner(&self.state.draft.code, None)
+                    .map(str::to_string);
+
+                let render_draft_price = |ui: &mut egui::Ui, price: &mut String| {
+                    field_label(ui, "Precio");
+                    prefixed_input(ui, "$", price, "145.00", f32::INFINITY);
+                    if !price.trim().is_empty() && parse_price_cents(price).is_err() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Escribe un precio válido, por ejemplo 145.00.")
+                                .size(12.0)
+                                .color(ERR_TEXT),
+                        );
+                    }
+                };
+
+                let render_draft_code =
+                    |ui: &mut egui::Ui, code: &mut String, do_generate: &mut bool| {
+                        field_label(ui, "Código de barras");
+                        input_field(ui, code, "Escanea o genera un código", f32::INFINITY);
+                        if code.trim().is_empty() {
+                            ui.add_space(6.0);
+                            if ui.add(secondary_button("Generar código")).clicked() {
+                                *do_generate = true;
+                            }
+                        } else if draft_barcode_kind == BarcodeType::Ean13
+                            && crate::barcode::encode_barcode(code.trim(), BarcodeType::Ean13)
+                                .is_err()
+                        {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Un código EAN-13 necesita 13 dígitos válidos.",
+                                )
+                                .size(12.0)
+                                .color(ERR_TEXT),
+                            );
+                        } else if let Some(owner) = draft_dup.as_deref() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Aviso: código ya asignado a «{owner}»."
+                                ))
+                                .size(12.0)
+                                .color(WARN_TEXT),
+                            );
+                        }
+                    };
+
+                if form_columns_for_width(ui.available_width(), 2) == 2 {
+                    ui.columns(2, |cols| {
+                        render_draft_price(&mut cols[0], &mut self.state.draft.price);
+                        render_draft_code(
+                            &mut cols[1],
+                            &mut self.state.draft.code,
+                            &mut generate_draft_code,
+                        );
+                    });
+                } else {
+                    render_draft_price(ui, &mut self.state.draft.price);
+                    ui.add_space(gap);
+                    render_draft_code(ui, &mut self.state.draft.code, &mut generate_draft_code);
+                }
+
+                if generate_draft_code {
+                    self.state.generate_draft_code();
+                }
+
+                ui.add_space(gap);
+                field_label(ui, "Cantidad de copias");
+                let mut draft_copies = self.state.draft.copies;
+                if copies_stepper_with_pills(ui, &mut draft_copies) {
+                    self.state.set_draft_copies(draft_copies);
+                }
+
+                ui.add_space(if tight { 10.0 } else { 14.0 });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add(
+                            accent_tinted_button("Agregar producto")
+                                .min_size(egui::vec2(148.0, 36.0)),
+                        )
+                        .clicked()
+                    {
+                        self.state.add_draft();
+                    }
+                    if ui
+                        .add(secondary_button("Cancelar").min_size(egui::vec2(90.0, 36.0)))
+                        .clicked()
+                    {
+                        self.state.close_new_form();
+                    }
+                });
+            });
+        if modal.should_close() {
+            self.state.close_new_form();
+        }
     }
 
     /// Toast persistente en la parte superior central, debajo de la cabecera,
     /// mientras la vista activa tenga cambios sin guardar.
-    fn render_unsaved_toast(&self, ui: &mut egui::Ui) {
+    fn render_unsaved_toast(&self, ui: &mut egui::Ui) -> Option<egui::Rect> {
         let dirty = match self.state.view {
             AppView::Print => self.state.products_dirty,
             AppView::Settings => self.state.config_dirty,
         };
         if !dirty {
-            return;
+            return None;
         }
-        let top_offset = self.header_bottom + 12.0;
-        egui::Area::new(ui.make_persistent_id("unsaved_changes_toast"))
+        let top_offset = 10.0;
+        let area_resp = egui::Area::new(ui.make_persistent_id("unsaved_changes_toast"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top_offset))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, top_offset))
             .interactable(false)
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
@@ -3956,6 +3961,7 @@ impl LabelApp {
                         );
                     });
             });
+        Some(area_resp.response.rect)
     }
 
     fn render_panels(&mut self, ui: &mut egui::Ui) {
@@ -3979,7 +3985,7 @@ impl LabelApp {
             self.compact_tab = CompactTab::Settings;
         }
 
-        let top_bar = egui::Panel::top("barra_superior")
+        egui::Panel::top("barra_superior")
             .frame(
                 egui::Frame::new()
                     .fill(HEADER_BG)
@@ -3988,7 +3994,6 @@ impl LabelApp {
             .show(ui, |ui| {
                 self.top_bar(ui, mode);
             });
-        self.header_bottom = top_bar.response.rect.bottom();
 
         match mode {
             LayoutMode::Wide => {
@@ -4684,6 +4689,178 @@ mod tests {
     }
 
     #[test]
+    fn nuevo_producto_modal_enfoca_el_campo_nombre() {
+        let dir = scratch("modal_focus");
+        let mut app = LabelApp::new(state(&dir));
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.0),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| app.render_ui(ui));
+            output.textures_delta.clear();
+        }
+        assert!(
+            ctx.memory(|m| m.focused()).is_none(),
+            "sin el formulario abierto no hay campo enfocado"
+        );
+
+        app.state.open_new_form();
+        app.focus_new_name = true;
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.0),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| app.render_ui(ui));
+            output.textures_delta.clear();
+        }
+        assert!(app.state.show_new_form, "el modal sigue abierto");
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "el campo de nombre recibe el foco al abrir el modal"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn buscador_del_catalogo_no_cambia_de_ancho_al_escribir() {
+        let dir = scratch("search_stable");
+        let mut state = state(&dir);
+        for i in 0..2 {
+            state.rows.push(ProductRow {
+                name: format!("Producto número {i} de prueba larga"),
+                price: "145.50".into(),
+                code: format!("COD-{i}"),
+                copies: 2,
+            });
+        }
+        state.select_row(0);
+        let mut app = LabelApp::new(state);
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080.0, 760.0));
+
+        let search_rect = |app: &mut LabelApp| -> egui::Rect {
+            let mut found = None;
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(0.0),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| app.render_ui(ui));
+                output.textures_delta.clear();
+                found = None;
+                for clipped in &output.shapes {
+                    if let egui::epaint::Shape::Rect(shape) = &clipped.shape
+                        && shape.fill == INPUT_BG
+                        && shape.stroke.color == INPUT_BORDER
+                        && shape.rect.left() < 30.0
+                        && shape.rect.top() > 120.0
+                        && shape.rect.top() < 210.0
+                        && shape.rect.left() < 30.0
+                    {
+                        found = Some(shape.rect);
+                    }
+                }
+            }
+            found.expect("Debe dibujarse el campo de búsqueda en el sidebar")
+        };
+
+        app.state.search.clear();
+        let empty = search_rect(&mut app);
+        for query in ["Café", "Producto", "zzz"] {
+            app.state.search = query.into();
+            let rect = search_rect(&mut app);
+            assert!(
+                (rect.left() - empty.left()).abs() <= 0.5
+                    && (rect.right() - empty.right()).abs() <= 0.5
+                    && (rect.top() - empty.top()).abs() <= 0.5
+                    && (rect.bottom() - empty.bottom()).abs() <= 0.5,
+                "El buscador no debe cambiar de tamaño con {query:?}: vacío={empty:?} actual={rect:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn boton_limpiar_del_buscador_es_un_icono_desactivado_hasta_escribir() {
+        let dir = scratch("search_clear_icon");
+        let mut state = state(&dir);
+        state.rows.push(ProductRow {
+            name: "Café".into(),
+            price: "10.00".into(),
+            code: "C-1".into(),
+            copies: 2,
+        });
+        state.select_row(0);
+        let mut app = LabelApp::new(state);
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+
+        let icon_center = |texts: &[(String, egui::Rect, egui::Rect)]| -> egui::Pos2 {
+            texts
+                .iter()
+                .find(|(text, raw, _)| text == "×" && raw.left() < 265.0 && raw.top() < 210.0)
+                .map(|(_, _, visible)| visible.center())
+                .expect("Debe dibujarse el icono × junto al buscador")
+        };
+        let click = |app: &mut LabelApp, ctx: &egui::Context, at: egui::Pos2, t: f64| {
+            let _ = run_ui_frame(app, ctx, t, vec![egui::Event::PointerMoved(at)]);
+            let _ = run_ui_frame(
+                app,
+                ctx,
+                t,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let _ = run_ui_frame(
+                app,
+                ctx,
+                t + 0.1,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        };
+
+        let _ = run_ui_frame(&mut app, &ctx, 0.0, Vec::new());
+        let texts = run_ui_frame(&mut app, &ctx, 0.0, Vec::new());
+        let icon = icon_center(&texts);
+        click(&mut app, &ctx, icon, 0.1);
+        assert!(
+            app.state.search.is_empty(),
+            "Con el buscador vacío el icono está desactivado y no cambia nada"
+        );
+        assert_eq!(app.state.rows.len(), 1);
+
+        app.state.search = "Café".into();
+        let _ = run_ui_frame(&mut app, &ctx, 0.3, Vec::new());
+        let texts = run_ui_frame(&mut app, &ctx, 0.3, Vec::new());
+        let icon = icon_center(&texts);
+        click(&mut app, &ctx, icon, 0.4);
+        assert!(
+            app.state.search.is_empty(),
+            "Con texto escrito, el icono limpia la búsqueda"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn estado_nuevo_producto_y_guias_de_margen() {
         let dir = scratch("workbench_flags");
         let mut app = state(&dir);
@@ -4884,7 +5061,10 @@ mod tests {
         }
 
         // 2) Verifica además el toast flotante completo (que quepa y no solape su botón de cierre).
+        // El modal de alta es una capa superior aparte: se oculta aquí para aislar el toast.
         if !app.state.status.message.is_empty() {
+            let modal_was_open = app.state.show_new_form;
+            app.state.show_new_form = false;
             let mut full_output = egui::FullOutput::default();
             for _ in 0..3 {
                 full_output.textures_delta.clear();
@@ -4948,8 +5128,96 @@ mod tests {
                     }
                 }
             }
+            app.state.show_new_form = modal_was_open;
         }
 
+        collisions
+    }
+
+    fn render_ui_texts(
+        app: &mut LabelApp,
+        ctx: &egui::Context,
+        size: [f32; 2],
+    ) -> Vec<(String, egui::Rect, egui::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            output.textures_delta.clear();
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.0),
+                ..Default::default()
+            };
+            output = ctx.run_ui(raw, |ui| app.render_ui(ui));
+        }
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut texts);
+        }
+        texts
+    }
+
+    /// Comprueba que el modal de alta quepa en el viewport sin recortes ni
+    /// solapes internos, comparando contra la escena sin modal.
+    fn check_modal_fits(
+        app: &mut LabelApp,
+        ctx: &egui::Context,
+        size: [f32; 2],
+        scenario: &str,
+    ) -> Vec<String> {
+        let mut collisions = Vec::new();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+        let modal_was_open = app.state.show_new_form;
+        app.state.show_new_form = false;
+        let baseline = render_ui_texts(app, ctx, size);
+        app.state.show_new_form = true;
+        let with_modal = render_ui_texts(app, ctx, size);
+        app.state.show_new_form = modal_was_open;
+
+        let modal_texts: Vec<_> = with_modal
+            .iter()
+            .filter(|(text, raw, _)| {
+                !baseline
+                    .iter()
+                    .any(|(base_text, base_raw, _)| base_text == text && base_raw == raw)
+            })
+            .cloned()
+            .collect();
+        let tag = format!("[{scenario} {}x{}]", size[0], size[1]);
+        for required in [
+            "Nuevo producto",
+            "Nombre en la etiqueta",
+            "Agregar producto",
+        ] {
+            if !modal_texts.iter().any(|(text, _, _)| text == required) {
+                collisions.push(format!("{tag} missing modal text {required:?}"));
+            }
+        }
+        for (text, raw, visible) in &modal_texts {
+            if raw.left() < screen.left() - 0.5 || raw.right() > screen.right() + 0.5 {
+                collisions.push(format!(
+                    "{tag} modal horizontal clip of {text:?}: raw={raw:?} screen={screen:?}"
+                ));
+            }
+            if visible.top() < screen.top() - 0.5 || visible.bottom() > screen.bottom() + 0.5 {
+                collisions.push(format!(
+                    "{tag} modal vertical clip of {text:?}: visible={visible:?}"
+                ));
+            }
+        }
+        for i in 0..modal_texts.len() {
+            for j in (i + 1)..modal_texts.len() {
+                let (ref t1, _, r1) = modal_texts[i];
+                let (ref t2, _, r2) = modal_texts[j];
+                let inter = r1.intersect(r2);
+                if inter.width() > 1.5 && inter.height() > 1.5 {
+                    collisions.push(format!(
+                        "{tag} modal overlap between {t1:?} ({r1:?}) and {t2:?} ({r2:?})"
+                    ));
+                }
+            }
+        }
         collisions
     }
 
@@ -4991,6 +5259,7 @@ mod tests {
             [640.0, 1100.0],
             [520.0, 1100.0],
             [520.0, 560.0],
+            [520.0, 500.0],
         ];
 
         for size in viewports {
@@ -5013,6 +5282,14 @@ mod tests {
                         "print-detail-edit"
                     },
                 ));
+                if show_new {
+                    all_collisions.extend(check_modal_fits(
+                        &mut app,
+                        &ctx,
+                        size,
+                        "new-product-modal",
+                    ));
+                }
             }
             app.state.code_unlocked_row = None;
 
@@ -5048,6 +5325,24 @@ mod tests {
             all_collisions.extend(check_no_text_overlaps(&mut app, &ctx, size, "settings"));
             app.state.config.printer.target.clear();
         }
+
+        // Modal en su variante más alta: precio inválido y código duplicado
+        // agregan avisos en línea y aun así debe caber sin scroll en la ventana mínima.
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        app.state.draft.price = "abc".into();
+        app.state.draft.code = app.state.rows[0].code.clone();
+        app.state.view = AppView::Print;
+        app.state.show_new_form = true;
+        app.state.confirm_remove = None;
+        app.state.status.message.clear();
+        all_collisions.extend(check_modal_fits(
+            &mut app,
+            &ctx,
+            [520.0, 500.0],
+            "new-product-modal-warnings",
+        ));
+        app.state.show_new_form = false;
 
         // Estado vacío (sin productos y sin selección) en compacto y ancho.
         app.state.rows.clear();
@@ -5444,7 +5739,7 @@ mod tests {
     }
 
     #[test]
-    fn cambios_sin_guardar_se_muestran_como_toast_superior_central() {
+    fn cambios_sin_guardar_se_muestran_como_toast_superior_derecha() {
         let dir = scratch("unsaved_toast");
         let mut state = state(&dir);
         state.rows.push(ProductRow {
@@ -5468,12 +5763,12 @@ mod tests {
         assert_eq!(warnings.len(), 1, "Debe haber un solo indicador (toast)");
         let toast = warnings[0];
         assert!(
-            (toast.center().x - 540.0).abs() <= 12.0,
-            "El toast debe quedar centrado horizontalmente: {toast:?}"
+            toast.right() <= 1080.0 - 16.0 + 0.5 && toast.right() >= 1080.0 - 32.0,
+            "El toast debe quedar pegado al borde derecho: {toast:?}"
         );
         assert!(
-            toast.center().y < 140.0,
-            "El toast debe quedar en la parte superior: {toast:?}"
+            toast.right() > 1080.0 / 2.0 && toast.top() < 56.0,
+            "El toast debe quedar arriba a la derecha, en la barra superior: {toast:?}"
         );
 
         // Al guardar desaparece.
@@ -5618,6 +5913,51 @@ mod tests {
     }
 
     #[test]
+    fn toast_flotante_aparece_arriba_a_la_derecha() {
+        let dir = scratch("toast_corner");
+        let mut app = LabelApp::new(state(&dir));
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+
+        app.state.set_ok("Cambios guardados.");
+        for _ in 0..2 {
+            let _ = run_ui_frame(&mut app, &ctx, 0.0, Vec::new());
+        }
+        let toast = app.last_toast_rect.expect("Debe renderizar el toast");
+        assert!(
+            (toast.right() - (1080.0 - 16.0)).abs() <= 12.0,
+            "El toast debe quedar pegado al borde derecho: {toast:?}"
+        );
+        assert!(
+            toast.top() < 56.0,
+            "El toast debe quedar dentro de la barra superior: {toast:?}"
+        );
+
+        // Con cambios sin guardar también visible, el aviso de estado se apila debajo.
+        app.state.products_dirty = true;
+        app.state.set_ok("Cambios guardados.");
+        for _ in 0..2 {
+            let _ = run_ui_frame(&mut app, &ctx, 0.1, Vec::new());
+        }
+        let toast = app.last_toast_rect.expect("Debe renderizar el toast");
+        let texts = run_ui_frame(&mut app, &ctx, 0.1, Vec::new());
+        let unsaved = texts
+            .iter()
+            .find(|(text, _, _)| text == "● Cambios sin guardar")
+            .map(|(_, _, rect)| *rect)
+            .expect("Debe mostrar el indicador de cambios sin guardar");
+        assert!(
+            toast.top() >= unsaved.bottom() + 4.0,
+            "El toast de estado no debe solapar el aviso de cambios sin guardar: toast={toast:?} unsaved={unsaved:?}"
+        );
+        assert!(
+            unsaved.top() < 56.0,
+            "El aviso de cambios sin guardar debe quedar dentro de la barra superior: {unsaved:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn toast_flotante_se_pausa_al_pasar_el_cursor_y_se_cierra_con_el_boton() {
         let dir = scratch("toast_hover_close");
         let mut app = LabelApp::new(state(&dir));
@@ -5645,10 +5985,11 @@ mod tests {
         assert!(app.toast.is_some());
         assert!(texts.iter().any(|(t, _, _)| t == "Cambios guardados."));
 
-        // Click en el botón "×" lo descarta inmediatamente.
+        // Click en el botón "×" del toast lo descarta inmediatamente (el
+        // buscador del sidebar también dibuja un "×", por eso se filtra por rect).
         let close_pos = texts
             .iter()
-            .find(|(t, _, _)| t == "×")
+            .find(|(t, _, r)| t == "×" && toast_rect.contains(r.center()))
             .map(|(_, _, r)| r.center())
             .expect("Debe mostrar botón de cierre");
         let _ = run_ui_frame(
