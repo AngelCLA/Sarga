@@ -22,9 +22,9 @@ pub enum MediaType {
 #[serde(rename_all = "camelCase")]
 pub enum PrinterMode {
     /// Renderiza la etiqueta y la entrega al driver del sistema (cola de impresión).
-    #[default]
     Driver,
     /// Envía el trabajo TSPL al puerto de la impresora (TCP, dispositivo o cola raw).
+    #[default]
     Tspl,
 }
 
@@ -200,10 +200,12 @@ mod tests {
         assert_eq!(config.copies, 1);
         assert_eq!(config.dpi, 203);
         assert_eq!(config.media, MediaType::Gap);
+        assert_eq!(config.printer.mode, PrinterMode::Tspl);
         config.validate().unwrap();
         // json con defaults ausentes
         let parsed = crate::config::parse_config("{}").unwrap();
         assert_eq!(parsed, LabelConfig::default());
+        assert_eq!(parsed.printer.mode, PrinterMode::Tspl);
     }
 
     #[test]

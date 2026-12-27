@@ -130,7 +130,10 @@ pub fn print_labels(config: &LabelConfig, labels: &[RenderedLabel]) -> Result<()
             let job = tspl::encode_job(labels, config)?;
             send_tspl_job(&endpoint, &job)
         }
-        PrinterMode::Driver => driver_pages(&endpoint, labels, config.dpi),
+        PrinterMode::Driver => {
+            let paper = DriverPaperTenthsMm::from_mm(config.width_mm, config.height_mm)?;
+            driver_pages(&endpoint, labels, config.dpi, paper)
+        }
     }
 }
 
@@ -193,6 +196,118 @@ fn send_tcp(host: &str, port: u16, job: &[u8]) -> Result<()> {
 
 use std::io::Write;
 
+/// Tamaño físico de página en décimas de milímetro (`0.1 mm`) para `DEVMODEW`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DriverPaperTenthsMm {
+    pub width: i16,
+    pub height: i16,
+}
+
+impl DriverPaperTenthsMm {
+    pub fn from_mm(width_mm: f64, height_mm: f64) -> Result<Self> {
+        require!(
+            width_mm.is_finite() && height_mm.is_finite() && width_mm > 0.0 && height_mm > 0.0,
+            "Dimensiones de etiqueta inválidas."
+        );
+        let width = (width_mm * 10.0).round();
+        let height = (height_mm * 10.0).round();
+        require!(
+            (1.0..=f64::from(i16::MAX)).contains(&width)
+                && (1.0..=f64::from(i16::MAX)).contains(&height),
+            "Dimensiones de etiqueta fuera de rango para el driver."
+        );
+        Ok(Self {
+            width: width as i16,
+            height: height as i16,
+        })
+    }
+
+    pub fn from_bitmap_dots(width_dots: u32, height_dots: u32, dpi: u32) -> Result<Self> {
+        require!(
+            (100..=600).contains(&dpi),
+            "Resolución: usa de 100 a 600 DPI."
+        );
+        let width_mm = f64::from(width_dots) * 25.4 / f64::from(dpi);
+        let height_mm = f64::from(height_dots) * 25.4 / f64::from(dpi);
+        Self::from_mm(width_mm, height_mm)
+    }
+}
+
+/// Métricas del contexto de impresión del driver (`GetDeviceCaps` en Windows GDI).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DriverDeviceCaps {
+    pub dpi_x: i32,
+    pub dpi_y: i32,
+    pub horz_res: i32,
+    pub vert_res: i32,
+    pub physical_width: i32,
+    pub physical_height: i32,
+    pub physical_offset_x: i32,
+    pub physical_offset_y: i32,
+}
+
+/// Destino en puntos dentro del contexto del driver para alinear el origen
+/// físico `(0, 0)` del bitmap con la esquina física de la etiqueta.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DriverPagePlacement {
+    pub dest_x: i32,
+    pub dest_y: i32,
+}
+
+/// Valida que el contexto del driver coincida en DPI y tamaño de etiqueta
+/// (evitando arrastre de varias etiquetas o desplazamiento cuando un driver
+/// ignora el tamaño solicitado) y calcula la compensación del margen físico.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn validate_driver_device_caps(
+    printer: &str,
+    caps: &DriverDeviceCaps,
+    bitmap_width: u32,
+    bitmap_height: u32,
+    dpi: u32,
+) -> Result<DriverPagePlacement> {
+    require!(
+        caps.dpi_x == dpi as i32 && caps.dpi_y == dpi as i32,
+        "El driver de «{}» reporta {}×{} DPI y la etiqueta está configurada a {} DPI; ajusta la resolución en Configuración.",
+        printer,
+        caps.dpi_x,
+        caps.dpi_y,
+        dpi
+    );
+    let page_width = if caps.physical_width > 0 {
+        caps.physical_width
+    } else {
+        caps.horz_res
+    };
+    let page_height = if caps.physical_height > 0 {
+        caps.physical_height
+    } else {
+        caps.vert_res
+    };
+    if page_width > 0 && page_height > 0 {
+        let min_tol = ((2.0 * f64::from(dpi)) / 25.4).ceil() as i32;
+        let max_tol = ((5.0 * f64::from(dpi)) / 25.4).ceil() as i32;
+        let expected_w = bitmap_width as i32;
+        let expected_h = bitmap_height as i32;
+        let width_ok = ((expected_w - min_tol)..=(expected_w + max_tol)).contains(&page_width);
+        let height_ok = ((expected_h - min_tol)..=(expected_h + max_tol)).contains(&page_height);
+        if !width_ok || !height_ok {
+            let driver_w_mm = f64::from(page_width) * 25.4 / f64::from(dpi);
+            let driver_h_mm = f64::from(page_height) * 25.4 / f64::from(dpi);
+            let label_w_mm = f64::from(bitmap_width) * 25.4 / f64::from(dpi);
+            let label_h_mm = f64::from(bitmap_height) * 25.4 / f64::from(dpi);
+            return Err(Error::new(format!(
+                "El driver de «{printer}» usa papel de {driver_w_mm:.0}×{driver_h_mm:.0} mm y la etiqueta mide {label_w_mm:.0}×{label_h_mm:.0} mm; configura ese tamaño en las preferencias del driver o cambia a «TSPL2 directo»."
+            )));
+        }
+    }
+    Ok(DriverPagePlacement {
+        dest_x: -caps.physical_offset_x.max(0),
+        dest_y: -caps.physical_offset_y.max(0),
+    })
+}
+
 /// Impresión por el driver del sistema: entrega cada etiqueta rasterizada
 /// (1 bit por punto, resolución en metadatos) como una página de la cola.
 pub fn send_driver_pages(endpoint: &Endpoint, labels: &[RenderedLabel], dpi: u32) -> Result<()> {
@@ -201,7 +316,11 @@ pub fn send_driver_pages(endpoint: &Endpoint, labels: &[RenderedLabel], dpi: u32
         "Agrega al menos un producto para etiquetar."
     );
     match endpoint {
-        Endpoint::DriverQueue(_) => driver_pages(endpoint, labels, dpi),
+        Endpoint::DriverQueue(_) => {
+            let first = &labels[0].bitmap;
+            let paper = DriverPaperTenthsMm::from_bitmap_dots(first.width(), first.height(), dpi)?;
+            driver_pages(endpoint, labels, dpi, paper)
+        }
         _ => Err(Error::new(
             "El modo driver necesita una cola de impresión del sistema.",
         )),
@@ -209,18 +328,28 @@ pub fn send_driver_pages(endpoint: &Endpoint, labels: &[RenderedLabel], dpi: u32
 }
 
 #[cfg(unix)]
-fn driver_pages(endpoint: &Endpoint, labels: &[RenderedLabel], dpi: u32) -> Result<()> {
+fn driver_pages(
+    endpoint: &Endpoint,
+    labels: &[RenderedLabel],
+    dpi: u32,
+    _paper: DriverPaperTenthsMm,
+) -> Result<()> {
     driver_pages_with(endpoint, labels, dpi, &LpTool::default())
 }
 
 #[cfg(windows)]
-fn driver_pages(endpoint: &Endpoint, labels: &[RenderedLabel], dpi: u32) -> Result<()> {
+fn driver_pages(
+    endpoint: &Endpoint,
+    labels: &[RenderedLabel],
+    dpi: u32,
+    paper: DriverPaperTenthsMm,
+) -> Result<()> {
     let Endpoint::DriverQueue(queue) = endpoint else {
         return Err(Error::new(
             "El modo driver necesita una cola de impresión del sistema.",
         ));
     };
-    crate::win::print_bmp_pages(queue, labels, dpi)
+    crate::win::print_bmp_pages_with_paper(queue, labels, dpi, paper)
 }
 
 /// Variante de `driver_pages` con ruta explícita de `lp` (pruebas).
@@ -637,5 +766,76 @@ mod tests {
                 .contains("-d\nEtiquetas\n")
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn geometria_y_validacion_gdi_del_driver_detecta_papel_incorrecto_y_compensa_margen() {
+        let paper = DriverPaperTenthsMm::from_mm(50.0, 30.0).unwrap();
+        assert_eq!(
+            paper,
+            DriverPaperTenthsMm {
+                width: 500,
+                height: 300
+            }
+        );
+        assert_eq!(
+            DriverPaperTenthsMm::from_bitmap_dots(400, 240, 203).unwrap(),
+            DriverPaperTenthsMm {
+                width: 500,
+                height: 300
+            }
+        );
+
+        let negotiated_ok = DriverDeviceCaps {
+            dpi_x: 203,
+            dpi_y: 203,
+            horz_res: 376,
+            vert_res: 224,
+            physical_width: 400,
+            physical_height: 240,
+            physical_offset_x: 12,
+            physical_offset_y: 8,
+        };
+        let placement =
+            validate_driver_device_caps("HOLYHAH 3B-365B", &negotiated_ok, 400, 240, 203).unwrap();
+        assert_eq!(
+            placement,
+            DriverPagePlacement {
+                dest_x: -12,
+                dest_y: -8,
+            }
+        );
+
+        // Si el driver ignora DEVMODEW y mantiene su papel por defecto (76×130 mm = 608×1039 puntos),
+        // se aborta antes de StartDocW para no arrastrar 4 etiquetas ni imprimir desplazado.
+        let unnegotiated_76x130 = DriverDeviceCaps {
+            physical_width: 608,
+            physical_height: 1039,
+            horz_res: 608,
+            vert_res: 1039,
+            physical_offset_x: 0,
+            physical_offset_y: 0,
+            ..negotiated_ok
+        };
+        let err =
+            validate_driver_device_caps("HOLYHAH 3B-365B", &unnegotiated_76x130, 400, 240, 203)
+                .unwrap_err();
+        assert!(err.message().contains("76×130 mm"), "{}", err.message());
+        assert!(err.message().contains("50×30 mm"), "{}", err.message());
+        assert!(err.message().contains("TSPL2 directo"), "{}", err.message());
+
+        // También rechaza discrepancia de DPI.
+        let wrong_dpi = DriverDeviceCaps {
+            dpi_x: 300,
+            dpi_y: 300,
+            ..negotiated_ok
+        };
+        let dpi_err =
+            validate_driver_device_caps("HOLYHAH 3B-365B", &wrong_dpi, 400, 240, 203).unwrap_err();
+        assert!(
+            dpi_err.message().contains("300×300 DPI"),
+            "{}",
+            dpi_err.message()
+        );
     }
 }

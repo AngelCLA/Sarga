@@ -2908,6 +2908,17 @@ impl LabelApp {
                         );
                     }
 
+                    ui.add_space(10.0);
+                    field_label(ui, "Modo de conexión");
+                    widgets::segmented_tabs(
+                        ui,
+                        &mut config.printer.mode,
+                        &[
+                            (PrinterMode::Tspl, "TSPL2 directo"),
+                            (PrinterMode::Driver, "Driver del sistema"),
+                        ],
+                    );
+
                     ui.add_space(18.0);
 
                     // 2. Tamaño de etiqueta
@@ -3105,7 +3116,7 @@ impl LabelApp {
                                             ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(
-                                                        "Conexión TSPL2, simbología, márgenes, desplazamiento X/Y, soporte de rollo y fuente.",
+                                                        "Destino manual, simbología, márgenes, desplazamiento X/Y, soporte de rollo y fuente.",
                                                     )
                                                     .size(12.0)
                                                     .color(TEXT_SUBTLE),
@@ -3142,17 +3153,6 @@ impl LabelApp {
                                 ui.add_space(12.0);
                                 section_divider(ui);
                                 ui.add_space(12.0);
-
-                                field_label(ui, "Modo de conexión");
-                                widgets::segmented_tabs(
-                                    ui,
-                                    &mut config.printer.mode,
-                                    &[
-                                        (PrinterMode::Driver, "Driver del sistema"),
-                                        (PrinterMode::Tspl, "TSPL2 directo"),
-                                    ],
-                                );
-                                ui.add_space(10.0);
 
                                 field_label(
                                     ui,
@@ -6250,6 +6250,49 @@ mod tests {
             "Found {} layout overlaps in advanced settings:\n{}",
             collisions.len(),
             collisions.join("\n")
+        );
+    }
+
+    #[test]
+    fn modo_de_conexion_es_visible_en_configuracion_sin_abrir_avanzados() {
+        let dir = scratch("settings_mode_visible");
+        let mut state = state(&dir);
+        state.view = AppView::Settings;
+        state.advanced_open = false;
+
+        let mut app = LabelApp::new(state);
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+        let mut output = egui::FullOutput::default();
+        for _ in 0..2 {
+            output.textures_delta.clear();
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            output = ctx.run_ui(raw, |ui| {
+                app.render_panels(ui);
+            });
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut texts);
+        }
+        let rendered: Vec<&str> = texts.iter().map(|(text, _, _)| text.as_str()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(
+            rendered.iter().any(|t| t.contains("Modo de conexión")),
+            "Modo de conexión debe ser visible con avanzados cerrados; textos: {rendered:?}"
+        );
+        assert!(
+            rendered.iter().any(|t| t.contains("TSPL2 directo")),
+            "TSPL2 directo debe ser visible con avanzados cerrados; textos: {rendered:?}"
+        );
+        assert!(
+            rendered.iter().any(|t| t.contains("Driver del sistema")),
+            "Driver del sistema debe ser visible con avanzados cerrados; textos: {rendered:?}"
         );
     }
 }

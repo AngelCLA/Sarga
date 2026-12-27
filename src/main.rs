@@ -478,7 +478,7 @@ Opciones comunes (preview, tspl, print):
   --gap-mm N              Separación entre etiquetas (o paso de marca negra)
   --density N             Densidad de impresión TSPL (0–15)
   --speed N               Velocidad de impresión TSPL en ips (1–10)
-  --mode driver|tspl      Vía de impresión
+  --mode tspl|driver      Vía de impresión (por omisión tspl)
   --target DESTINO        Cola del driver, cola RAW, host:puerto o /dev/usb/lp0
   --no-name               Omite el nombre del producto
   --no-price              Omite el precio

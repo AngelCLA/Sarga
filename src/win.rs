@@ -7,6 +7,9 @@ use std::ptr;
 
 use crate::error::{Error, Result};
 use crate::layout::RenderedLabel;
+use crate::output::{
+    DriverDeviceCaps, DriverPagePlacement, DriverPaperTenthsMm, validate_driver_device_caps,
+};
 use crate::require;
 
 type Handle = *mut c_void;
@@ -15,8 +18,24 @@ type Bool = i32;
 const PRINTER_ENUM_LOCAL: u32 = 0x0000_0002;
 const PRINTER_ENUM_CONNECTIONS: u32 = 0x0000_0004;
 const DIB_RGB_COLORS: u32 = 0;
+const HORZRES: i32 = 8;
+const VERTRES: i32 = 10;
 const LOGPIXELSX: i32 = 88;
 const LOGPIXELSY: i32 = 90;
+const PHYSICALWIDTH: i32 = 110;
+const PHYSICALHEIGHT: i32 = 111;
+const PHYSICALOFFSETX: i32 = 112;
+const PHYSICALOFFSETY: i32 = 113;
+const DM_ORIENTATION: u32 = 0x0000_0001;
+const DM_PAPERSIZE: u32 = 0x0000_0002;
+const DM_PAPERLENGTH: u32 = 0x0000_0004;
+const DM_PAPERWIDTH: u32 = 0x0000_0008;
+const DM_FORMNAME: u32 = 0x0001_0000;
+const DMORIENT_PORTRAIT: i16 = 1;
+const DMPAPER_USER: i16 = 256;
+const DM_OUT_BUFFER: u32 = 2;
+const DM_IN_BUFFER: u32 = 8;
+const IDOK: i32 = 1;
 const WRITE_CHUNK: usize = 64 * 1024;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
@@ -75,10 +94,57 @@ struct PrinterInfo4W {
     attributes: u32,
 }
 
+/// Cabecera pública `DEVMODEW` (220 bytes); el driver puede añadir `dmDriverExtra` bytes detrás.
+#[repr(C)]
+struct DevModeW {
+    dm_device_name: [u16; 32],
+    dm_spec_version: u16,
+    dm_driver_version: u16,
+    dm_size: u16,
+    dm_driver_extra: u16,
+    dm_fields: u32,
+    dm_orientation: i16,
+    dm_paper_size: i16,
+    dm_paper_length: i16,
+    dm_paper_width: i16,
+    dm_scale: i16,
+    dm_copies: i16,
+    dm_default_source: i16,
+    dm_print_quality: i16,
+    dm_color: i16,
+    dm_duplex: i16,
+    dm_y_resolution: i16,
+    dm_tt_option: i16,
+    dm_collate: i16,
+    dm_form_name: [u16; 32],
+    dm_log_pixels: u16,
+    dm_bits_per_pel: u32,
+    dm_pels_width: u32,
+    dm_pels_height: u32,
+    dm_display_flags: u32,
+    dm_display_frequency: u32,
+    dm_icm_method: u32,
+    dm_icm_intent: u32,
+    dm_media_type: u32,
+    dm_dither_type: u32,
+    dm_reserved1: u32,
+    dm_reserved2: u32,
+    dm_panning_width: u32,
+    dm_panning_height: u32,
+}
+
 #[link(name = "winspool")]
 unsafe extern "system" {
     fn OpenPrinterW(name: *const u16, printer: *mut Handle, defaults: *const c_void) -> Bool;
     fn ClosePrinter(printer: Handle) -> Bool;
+    fn DocumentPropertiesW(
+        hwnd: Handle,
+        printer: Handle,
+        device_name: *const u16,
+        dev_mode_out: *mut u8,
+        dev_mode_in: *const u8,
+        mode: u32,
+    ) -> i32;
     fn StartDocPrinterW(printer: Handle, level: u32, doc_info: *const u8) -> u32;
     fn EndDocPrinter(printer: Handle) -> Bool;
     fn StartPagePrinter(printer: Handle) -> Bool;
@@ -273,43 +339,212 @@ pub fn raw_spool(printer: &str, job: &[u8]) -> Result<()> {
     result
 }
 
-/// Imprime las etiquetas por GDI: una página por copia, dibujando el mapa de
-/// bits de 1 bit por punto a la resolución del driver.
+/// Construye un `DEVMODEW` alineado con las dimensiones físicas de la etiqueta
+/// (`0.1 mm`), sincronizando también el bloque privado `dmDriverExtra` del driver.
+fn build_custom_devmode(
+    device: &[u16],
+    paper: DriverPaperTenthsMm,
+    paper_size_code: i16,
+) -> Option<Vec<u64>> {
+    let mut printer_handle: Handle = ptr::null_mut();
+    if unsafe { OpenPrinterW(device.as_ptr(), &mut printer_handle, ptr::null()) } == 0 {
+        return None;
+    }
+    let result = (|| -> Option<Vec<u64>> {
+        let needed = unsafe {
+            DocumentPropertiesW(
+                ptr::null_mut(),
+                printer_handle,
+                device.as_ptr(),
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            )
+        };
+        if needed < std::mem::size_of::<DevModeW>() as i32 {
+            return None;
+        }
+        let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+        let mut input_buf = vec![0u64; words];
+        let input_ptr = input_buf.as_mut_ptr() as *mut u8;
+        let fetched = unsafe {
+            DocumentPropertiesW(
+                ptr::null_mut(),
+                printer_handle,
+                device.as_ptr(),
+                input_ptr,
+                ptr::null(),
+                DM_OUT_BUFFER,
+            )
+        };
+        if fetched != IDOK {
+            return None;
+        }
+        let devmode = unsafe { &mut *(input_ptr as *mut DevModeW) };
+        devmode.dm_fields = (devmode.dm_fields & !DM_FORMNAME)
+            | DM_ORIENTATION
+            | DM_PAPERSIZE
+            | DM_PAPERWIDTH
+            | DM_PAPERLENGTH;
+        devmode.dm_form_name = [0; 32];
+        devmode.dm_orientation = DMORIENT_PORTRAIT;
+        devmode.dm_paper_size = paper_size_code;
+        devmode.dm_paper_width = paper.width;
+        devmode.dm_paper_length = paper.height;
+
+        let mut merged_buf = vec![0u64; words];
+        let merged_ptr = merged_buf.as_mut_ptr() as *mut u8;
+        let merged = unsafe {
+            DocumentPropertiesW(
+                ptr::null_mut(),
+                printer_handle,
+                device.as_ptr(),
+                merged_ptr,
+                input_ptr as *const u8,
+                DM_IN_BUFFER | DM_OUT_BUFFER,
+            )
+        };
+        if merged == IDOK {
+            Some(merged_buf)
+        } else {
+            Some(input_buf)
+        }
+    })();
+    unsafe { ClosePrinter(printer_handle) };
+    result
+}
+
+fn query_device_caps(dc: Handle) -> DriverDeviceCaps {
+    unsafe {
+        DriverDeviceCaps {
+            dpi_x: GetDeviceCaps(dc, LOGPIXELSX),
+            dpi_y: GetDeviceCaps(dc, LOGPIXELSY),
+            horz_res: GetDeviceCaps(dc, HORZRES),
+            vert_res: GetDeviceCaps(dc, VERTRES),
+            physical_width: GetDeviceCaps(dc, PHYSICALWIDTH),
+            physical_height: GetDeviceCaps(dc, PHYSICALHEIGHT),
+            physical_offset_x: GetDeviceCaps(dc, PHYSICALOFFSETX),
+            physical_offset_y: GetDeviceCaps(dc, PHYSICALOFFSETY),
+        }
+    }
+}
+
+fn validate_all_labels(
+    printer: &str,
+    caps: &DriverDeviceCaps,
+    labels: &[RenderedLabel],
+    dpi: u32,
+) -> Result<DriverPagePlacement> {
+    let mut placement = DriverPagePlacement {
+        dest_x: 0,
+        dest_y: 0,
+    };
+    for label in labels {
+        placement = validate_driver_device_caps(
+            printer,
+            caps,
+            label.bitmap.width(),
+            label.bitmap.height(),
+            dpi,
+        )?;
+    }
+    Ok(placement)
+}
+
+fn create_validated_dc(
+    printer: &str,
+    driver: &[u16],
+    device: &[u16],
+    labels: &[RenderedLabel],
+    dpi: u32,
+    paper: DriverPaperTenthsMm,
+) -> Result<(Handle, DriverPagePlacement)> {
+    // Intenta primero `DMPAPER_USER` (estándar en drivers Seagull/4BARCODE) y
+    // luego `0` (ancho/alto explícito en drivers Unidrv).
+    let mut last_validation_err: Option<Error> = None;
+    let mut any_dc_created = false;
+    for paper_code in [DMPAPER_USER, 0] {
+        if let Some(devmode) = build_custom_devmode(device, paper, paper_code) {
+            let dc = unsafe {
+                CreateDCW(
+                    driver.as_ptr(),
+                    device.as_ptr(),
+                    ptr::null(),
+                    devmode.as_ptr() as *const c_void,
+                )
+            };
+            if !dc.is_null() {
+                any_dc_created = true;
+                let caps = query_device_caps(dc);
+                match validate_all_labels(printer, &caps, labels, dpi) {
+                    Ok(placement) => return Ok((dc, placement)),
+                    Err(err) => {
+                        unsafe { DeleteDC(dc) };
+                        last_validation_err = Some(err);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(err) = last_validation_err {
+        return Err(err);
+    }
+    if !any_dc_created {
+        let dc = unsafe { CreateDCW(driver.as_ptr(), device.as_ptr(), ptr::null(), ptr::null()) };
+        if dc.is_null() {
+            return Err(last_error(printer, "crear el contexto de impresión"));
+        }
+        let caps = query_device_caps(dc);
+        match validate_all_labels(printer, &caps, labels, dpi) {
+            Ok(placement) => return Ok((dc, placement)),
+            Err(err) => {
+                unsafe { DeleteDC(dc) };
+                return Err(err);
+            }
+        }
+    }
+    Err(last_error(printer, "crear el contexto de impresión"))
+}
+
+/// Imprime las etiquetas por GDI derivando las medidas físicas desde el mapa de bits.
 pub fn print_bmp_pages(printer: &str, labels: &[RenderedLabel], dpi: u32) -> Result<()> {
+    require!(
+        !labels.is_empty(),
+        "Agrega al menos un producto para etiquetar."
+    );
+    let first = &labels[0].bitmap;
+    let paper = DriverPaperTenthsMm::from_bitmap_dots(first.width(), first.height(), dpi)?;
+    print_bmp_pages_with_paper(printer, labels, dpi, paper)
+}
+
+/// Imprime las etiquetas por GDI: negocia el tamaño físico de página con el
+/// driver (`DEVMODEW`) y dibuja una página por copia a la resolución exacta.
+pub(crate) fn print_bmp_pages_with_paper(
+    printer: &str,
+    labels: &[RenderedLabel],
+    dpi: u32,
+    paper: DriverPaperTenthsMm,
+) -> Result<()> {
     require!(
         !labels.is_empty(),
         "Agrega al menos un producto para etiquetar."
     );
     let driver = wide("WINSPOOL");
     let device = wide(printer);
-    let dc = unsafe { CreateDCW(driver.as_ptr(), device.as_ptr(), ptr::null(), ptr::null()) };
-    if dc.is_null() {
-        return Err(last_error(printer, "crear el contexto de impresión"));
-    }
+    let (dc, placement) = create_validated_dc(printer, &driver, &device, labels, dpi, paper)?;
     let result = (|| -> Result<()> {
-        let device_dpi_x = unsafe { GetDeviceCaps(dc, LOGPIXELSX) };
-        let device_dpi_y = unsafe { GetDeviceCaps(dc, LOGPIXELSY) };
-        require!(
-            device_dpi_x == dpi as i32 && device_dpi_y == dpi as i32,
-            "El driver de «{}» reporta {}×{} DPI y la etiqueta está configurada a {} DPI; ajusta la resolución en Configuración.",
-            printer,
-            device_dpi_x,
-            device_dpi_y,
-            dpi
-        );
         let doc_name = wide("Etiquetas");
-        let data_type = wide("RAW");
         let doc = DocInfoW {
             cb_size: std::mem::size_of::<DocInfoW>() as u32,
             doc_name: doc_name.as_ptr(),
             output_file: ptr::null(),
-            data_type: data_type.as_ptr(),
+            data_type: ptr::null(),
             fw_type: 0,
         };
         if unsafe { StartDocW(dc, &doc) } <= 0 {
             return Err(last_error(printer, "iniciar el documento"));
         }
-        match print_pages(dc, printer, labels) {
+        match print_pages(dc, printer, labels, placement) {
             Ok(()) => {
                 let ok = unsafe { EndDoc(dc) };
                 require!(
@@ -329,7 +564,12 @@ pub fn print_bmp_pages(printer: &str, labels: &[RenderedLabel], dpi: u32) -> Res
     result
 }
 
-fn print_pages(dc: Handle, printer: &str, labels: &[RenderedLabel]) -> Result<()> {
+fn print_pages(
+    dc: Handle,
+    printer: &str,
+    labels: &[RenderedLabel],
+    placement: DriverPagePlacement,
+) -> Result<()> {
     for label in labels {
         let bitmap = &label.bitmap;
         let pixels = bitmap.bmp_pixels_bottom_up();
@@ -363,14 +603,14 @@ fn print_pages(dc: Handle, printer: &str, labels: &[RenderedLabel]) -> Result<()
             ],
         };
         for _ in 0..label.copies {
-            if unsafe { StartPage(dc) } == 0 {
+            if unsafe { StartPage(dc) } <= 0 {
                 return Err(last_error(printer, "iniciar la página"));
             }
             let lines = unsafe {
                 SetDIBitsToDevice(
                     dc,
-                    0,
-                    0,
+                    placement.dest_x,
+                    placement.dest_y,
                     bitmap.width(),
                     bitmap.height(),
                     0,
@@ -386,7 +626,7 @@ fn print_pages(dc: Handle, printer: &str, labels: &[RenderedLabel]) -> Result<()
                 unsafe { EndPage(dc) };
                 return Err(last_error(printer, "dibujar la etiqueta"));
             }
-            if unsafe { EndPage(dc) } == 0 {
+            if unsafe { EndPage(dc) } <= 0 {
                 return Err(last_error(printer, "cerrar la página"));
             }
         }
@@ -423,5 +663,18 @@ mod layout_tests {
         assert!(size_of::<BitmapInfoHeader>() == 40);
         assert!(size_of::<RgbQuad>() == 4);
         assert!(size_of::<BitmapInfo>() == 48);
+
+        // DEVMODEW: 220 bytes con offsets exactos del SDK de Windows.
+        assert!(size_of::<DevModeW>() == 220);
+        assert!(offset_of!(DevModeW, dm_size) == 68);
+        assert!(offset_of!(DevModeW, dm_driver_extra) == 70);
+        assert!(offset_of!(DevModeW, dm_fields) == 72);
+        assert!(offset_of!(DevModeW, dm_orientation) == 76);
+        assert!(offset_of!(DevModeW, dm_paper_size) == 78);
+        assert!(offset_of!(DevModeW, dm_paper_length) == 80);
+        assert!(offset_of!(DevModeW, dm_paper_width) == 82);
+        assert!(offset_of!(DevModeW, dm_form_name) == 102);
+        assert!(offset_of!(DevModeW, dm_log_pixels) == 166);
+        assert!(offset_of!(DevModeW, dm_bits_per_pel) == 168);
     };
 }

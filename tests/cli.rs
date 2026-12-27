@@ -261,6 +261,31 @@ fn tspl_escribe_el_trabajo_completo() {
 }
 
 #[test]
+fn print_usa_tspl_por_defecto_sin_flag_mode() {
+    let scratch = Scratch::new("print-default-tspl");
+    let csv = scratch.csv();
+    let device = scratch.write("lp0", "");
+    let output = scratch.command(&[
+        "print",
+        csv.to_str().unwrap(),
+        "--target",
+        device.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "Enviadas 3 etiquetas a {} (modo tspl)",
+            device.to_string_lossy()
+        )
+    );
+    let job = std::fs::read(&device).unwrap();
+    assert!(contains(&job, "SIZE 50.0 mm,30.0 mm\r\n"));
+    assert!(contains(&job, "BITMAP 0,0,50,240,0,"));
+    assert!(job.ends_with(b"PRINT 1,1\r\n"));
+}
+
+#[test]
 fn print_envia_tspl_al_dispositivo_indicado() {
     let scratch = Scratch::new("print-device");
     let csv = scratch.csv();

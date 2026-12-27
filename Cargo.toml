@@ -1,6 +1,6 @@
 [package]
 name = "sarga"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "SARGA. by CLA Tech — impresión de etiquetas adhesivas de productos, sin inventario ni ventas"
 authors = ["CLA Tech"]

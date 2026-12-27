@@ -4,7 +4,7 @@ Todos los cambios relevantes de **SARGA.** se documentan en este archivo. El for
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa
 [Versionado Semántico](https://semver.org/lang/es/).
 
-## [Sin publicar]
+## [0.1.1] - 2026-12-27
 
 ### Cambiado
 
@@ -18,6 +18,17 @@ Todos los cambios relevantes de **SARGA.** se documentan en este archivo. El for
 - El buscador del catálogo usa un icono **×** fijo de 32 px junto al campo, desactivado y atenuado hasta que
   hay texto: escribir o borrar no cambia el ancho del campo ni del sidebar (la fila mide exactamente el ancho
   disponible), incluso cuando el sidebar está angosto.
+- El modo de impresión **TSPL2 directo** pasa a ser el predeterminado en la interfaz y en la CLI, y el selector
+  **Modo de conexión** queda visible en la sección **Impresora** de Configuración (y no dentro del acordeón de
+  ajustes avanzados). Los valores explícitos guardados en `config.json` o `--mode` se siguen respetando.
+
+### Corregido
+
+- **Modo Driver en Windows**: `CreateDCW` ahora negocia el tamaño físico de etiqueta mediante `DEVMODEW`
+  (`DocumentPropertiesW`), valida DPI y dimensiones de página antes de iniciar el documento y compensa el
+  margen físico del driver (`PHYSICALOFFSETX`/`Y`). Corrige el arrastre de cuatro etiquetas y el desplazamiento
+  superior izquierdo al imprimir 50 × 30 mm en impresoras como la HOLYHAH 3B-365B. Si el driver rechaza el
+  tamaño pedido, se detiene con un mensaje claro en lugar de desperdiciar etiquetas.
 
 ## [0.1.0] - 2026-12-22
 

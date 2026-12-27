@@ -46,7 +46,7 @@ En Linux, `eframe` necesita las bibliotecas de desarrollo habituales (xkbcommon,
 - **Productos** (izquierda): botón **+ Nuevo**, buscador por nombre o código, lista seleccionable con marca activa, precio formateado y copias, y el total de productos (la importación **CSV / JSON** vive en Configuración).
 - **Área central** (según la pestaña superior):
   - **Imprimir** (vista inicial): editor del producto seleccionado con estado de guardado, botón **Eliminar** con confirmación en dos pasos, precio con prefijo `$`, **Código de barras** protegido con candado de desbloqueo y generador EAN-13 interno, control de **Cantidad de copias** (`−` / `+` y accesos rápidos `1`, `2`, `5`, `10`) y validación en línea. El alta manual abre el formulario **Nuevo producto** en un modal centrado que no desplaza el área de trabajo y enfoca el campo de nombre al abrirse.
-  - **Configuración**: botón **Guardar cambios**, sección **Impresora** (selector con **Buscar impresoras** e **Imprimir prueba** de 1 copia), tarjetas de **Tamaño de etiqueta** (`50 × 30 mm` Estándar, `50 × 45 mm` Grande · EAN-13 y `Personalizado`), switches de **Contenido de la etiqueta** (nombre/precio/código) y el acordeón colapsado por defecto **Ajustes avanzados y calibración** (vía `driver` o `TSPL2`, destino manual, simbología, soporte gap / marca negra / continuo, margen, DPI, calibración X/Y, copias por defecto, gap, densidad/velocidad TSPL, fuente TTF opcional e **Importación masiva (.csv / .json)** por ruta o arrastrando el archivo mientras estás en Configuración).
+  - **Configuración**: botón **Guardar cambios**, sección **Impresora** (selector con **Buscar impresoras**, **Imprimir prueba** de 1 copia y selector visible de **Modo de conexión**: `TSPL2 directo` por omisión o `Driver del sistema`), tarjetas de **Tamaño de etiqueta** (`50 × 30 mm` Estándar, `50 × 45 mm` Grande · EAN-13 y `Personalizado`), switches de **Contenido de la etiqueta** (nombre/precio/código) y el acordeón colapsado por defecto **Ajustes avanzados y calibración** (destino manual, simbología, soporte gap / marca negra / continuo, margen, DPI, calibración X/Y, copias por defecto, gap, densidad/velocidad TSPL, fuente TTF opcional e **Importación masiva (.csv / .json)** por ruta o arrastrando el archivo mientras estás en Configuración).
 - **Vista previa real** (derecha, siempre visible): etiqueta rasterizada actualizada al instante sobre tarjeta con proporción física real (`width_mm / height_mm`), insignia con medidas y DPI, interruptor **Guías** para visualizar márgenes y offsets X/Y, y acciones fijas **Imprimir N etiquetas** e **Imprimir toda la lista** (con confirmación cuando hay más de un producto). Al iniciar con productos guardados, selecciona y previsualiza automáticamente el primero.
 
 La vista previa muestra la etiqueta rasterizada exacta que se enviará; no imprime nada.
@@ -89,7 +89,7 @@ Opciones comunes de `preview`, `tspl` y `print`:
 | `--media gap\|blackMark\|continuous` | Soporte del rollo |
 | `--gap-mm N` | Separación entre etiquetas (o paso de marca negra) |
 | `--density N`, `--speed N` | Densidad TSPL (0–15) y velocidad en ips (1–10) |
-| `--mode driver\|tspl` | Vía de impresión |
+| `--mode tspl\|driver` | Vía de impresión (por omisión `tspl`) |
 | `--target DESTINO` | Cola del driver, cola RAW, `tcp://host:puerto`, `host:puerto` o `/dev/usb/lp0` |
 | `--no-name`, `--no-price`, `--no-code` | Omiten el contenido correspondiente |
 
@@ -154,21 +154,7 @@ Límites del lote: **200 productos** y **500 etiquetas** (suma de copias).
 
 Dos vías, elegidas con `--mode` en la CLI o en la ventana:
 
-### `driver` (por omisión)
-
-Se rasteriza la etiqueta a 1 bit por punto y se entrega al driver como página del tamaño físico:
-
-- **Windows**: GDI sobre `CreateDC("WINSPOOL", cola)`. Se comprueba que el driver reporte los mismos DPI que la
-  etiqueta (`dpi` en la configuración) y se aborta con mensaje si no coinciden. Un documento con una página
-  por copia.
-- **Linux/macOS**: `lp -d <cola> -n <copias> -o print-scaling=none <etiqueta.bmp>`.
-
-Prepara la impresora así: driver del fabricante instalado, papel con las medidas físicas en mm
-en el driver **y** en la configuración (`50 × 45 mm` para EAN-13 completo, `50 × 30 mm` solo CODE128),
-orientación y tipo de soporte (gap o marca negra) correctos, calibración del sensor hecha, «ajustar a página»
-desactivado (100% / tamaño real), sin encabezados ni márgenes del driver.
-
-### `tspl` (directo)
+### `tspl` (directo, por omisión)
 
 Se codifica un trabajo TSPL2 completo (`\r\n`, `SIZE`, `GAP`/`BLINE`, `DIRECTION 0,0`, `DENSITY`, `SPEED`,
 y por etiqueta `CLS` + `BITMAP 0,0,<bytes>,<alto>,0,<ráster>` + `PRINT 1,<copias>`) y se envía al destino:
@@ -181,6 +167,22 @@ y por etiqueta `CLS` + `BITMAP 0,0,<bytes>,<alto>,0,<ráster>` + `PRINT 1,<copia
 El `BITMAP` usa la polaridad del manual TSC: **bit 0 = punto impreso** (el ráster interno, donde 1 = tinta, se
 invierte al codificar), MSB primero, filas alineadas a byte; los bits sobrantes de la última columna quedan en
 blanco. `GAP 0.0 mm,0.0 mm` = papel continuo; `BLINE` = marca negra.
+
+### `driver`
+
+Se rasteriza la etiqueta a 1 bit por punto y se entrega al driver como página del tamaño físico:
+
+- **Windows**: GDI sobre `CreateDC("WINSPOOL", cola)` negociando `DEVMODEW` (`DocumentPropertiesW`) con el
+  ancho y alto físicos en `0.1 mm`. Se comprueba antes de iniciar el documento que el driver reporte los mismos
+  DPI y un tamaño de página compatible con la etiqueta (evitando arrastrar varias etiquetas o desplazar el origen
+  si el driver bloquea el tamaño de papel) y se compensa el margen físico (`PHYSICALOFFSETX`/`Y`). Un documento
+  con una página por copia.
+- **Linux/macOS**: `lp -d <cola> -n <copias> -o print-scaling=none <etiqueta.bmp>`.
+
+Prepara la impresora así: driver del fabricante instalado, papel con las medidas físicas en mm
+en el driver **y** en la configuración (`50 × 45 mm` para EAN-13 completo, `50 × 30 mm` solo CODE128),
+orientación y tipo de soporte (gap o marca negra) correctos, calibración del sensor hecha, «ajustar a página»
+desactivado (100% / tamaño real), sin encabezados ni márgenes del driver.
 
 `LABEL_PRINTER_LP` y `LABEL_PRINTER_LPSTAT` permiten sustituir `lp` y `lpstat` (usado por las pruebas).
 
@@ -222,7 +224,7 @@ impresora. Ejecuta la comprobación de esta sección en el equipo de destino ant
 ## Verificación automática
 
 ```bash
-cargo test                                  # 107 pruebas (núcleo, salida, GUI sin ventana, binario)
+cargo test                                  # 114 pruebas (núcleo, salida, GUI sin ventana, binario)
 cargo clippy --all-targets                  # sin avisos
 cargo fmt --check
 cargo check --target x86_64-pc-windows-msvc --all-targets   # compila el FFI y evalúa las guardas de layout Win32
