@@ -13,7 +13,7 @@ jobs:
     name: Publicar ejecutable Windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
@@ -22,7 +22,7 @@ jobs:
         run: |
           Compress-Archive -Path target/release/sarga.exe -DestinationPath "sarga-${{ github.ref_name }}-windows-x64.zip"
       - name: Crear release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: sarga-${{ github.ref_name }}-windows-x64.zip
           generate_release_notes: true
